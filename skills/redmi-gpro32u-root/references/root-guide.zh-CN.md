@@ -63,3 +63,28 @@ ADB 守护是 root 已经起来之后的单独步骤。实测版本会尝试维�
 - 完整重启，重新核对之前的 root 通道不再给出 UID 0、ADB 恢复到预期状态。如果发现仍能得到 UID 0，先查是否有其他启动入口或 root 方案。不要为验证结果而恢复出厂。
 - 不要读取 `/proc/utopia_mdb/xc`。这台机器实测连读取该调试节点都触发了内核 CFI 崩溃。用 `getprop`、`id`、`getenforce`、`uname` 和已知日志入口做诊断。
 - 不要用机器人画面判断 Fastboot。这台 32U 当时 `fastboot devices -l` 没列出目标；Windows 的 Code 43 节点拔光显示器线后仍存在，不能作为显示器的枚举证据。27U 的同平台记录见 [MiTV-Beekeeper-Tools #5](https://github.com/Packeting1/MiTV-Beekeeper-Tools/issues/5)，只作旁证。解锁 Bootloader 可能清空数据；本教程无需解锁或刷写。
+- 如果实验过把 `bt-wakeuprc` 当 root shell 宿主，撤销前先按下一节核对蓝牙唤醒名单。
+
+## 6. 蓝牙电源键失灵怎么查
+
+关屏或待机后按遥控器电源键唤不醒，先查唤醒名单，不要先删配对。在 root shell 里只读：
+
+```sh
+getprop init.svc.bt-wakeuprc
+getprop init.svc_debug_pid.bt-wakeuprc
+getprop bluetooth.wake_up_rc
+uuenv get wake_up_rc
+cat /sys/devices/virtual/stpbtfwlog/stpbtfwlog/rclist
+```
+
+仓库里的 [`scripts/wakeup-rc-check.sh`](../scripts/wakeup-rc-check.sh) 把上面几条合成一次只读检查，可以放到 `/data/local/tmp` 执行。
+
+- `bt-wakeuprc` 是 `oneshot`，正常应很快回到 `stopped`。若它是 `running`，且 `init.svc_debug_pid.bt-wakeuprc` 的命令行是 `nc -p 2323`，说明这次 root shell 占用了它，唤醒名单不会再更新（原理见[适配笔记第 5 节](dirtyfrag-adaptation.zh-CN.md)）。
+- 属性里出现 `02:11:22:33:44:*` 是提权触发用的测试地址。如果 `uuenv` 里也有它们，说明某次开机让原脚本带着这串值跑过。
+- `uuenv`/`rclist` 与当前遥控器不一致时，把真实地址写回去：
+
+```sh
+sh /data/local/tmp/wakeup-rc-fix.sh AA:BB:CC:DD:EE:FF
+```
+
+恢复脚本在 [`scripts/wakeup-rc-fix.sh`](../scripts/wakeup-rc-fix.sh)。`property_service` 会拒绝从 `bt_wake-svc` 域写这个属性，脚本用 `runcon u:r:init:s0 setprop` 处理。这只能修当前这次开机；payload 不改，下次开机可能再被劫持一次。要根治，按适配笔记第 5 节的版本重建 APK 里的 payload。

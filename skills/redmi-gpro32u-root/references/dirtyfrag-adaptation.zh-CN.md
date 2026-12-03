@@ -43,3 +43,44 @@ cat /proc/self/attr/current >/mnt/vendor/tmp/gpro32u-context
 手动阶段通过后，应用才加入开机回调。实测版保留标准 Android 和小米启动事件，同时使用获得通知访问权限的 `NotificationListenerService` 在系统绑定时启动一次恢复。它等蓝牙可用，重新走上述缓存阶段和属性触发，再处理 ADB 守护。页缓存不会跨重启保留，保留的是用户区应用和它的启动资格。实测没有依靠替换原厂桌面。
 
 每次实验保留一份可脱敏的结果：原始镜像哈希、适配版本、写入阶段、标记 UID 和 SELinux 域、外部 shell 的 UID、重启前后 `boot_id` 是否变化。完整的连接、验收与撤销见[主教程](root-guide.zh-CN.md)。
+
+注意：这个宿主服务同时维护蓝牙遥控器的唤醒名单，payload 不能只负责起 shell，见下一节。
+
+## 5. bt-wakeuprc 同时是蓝牙电源键的唤醒名单通道
+
+这一步容易被忽略：`update_wakeup_rc.sh` 不只是一个能被 init 以 root 执行的脚本，它还是这台机器上 `uuenv wake_up_rc` 的写入者。`sys.boot_completed=1` 且 `bluetooth.wake_up_rc` 有值时，init 以 `u:r:bt_wake-svc:s0` 运行 `bt-wakeuprc`（`oneshot`），脚本把属性里的 MAC 列表写成 u-boot 环境里的 `wake_up_rc`。关屏或待机后蓝牙遥控器的电源键能不能唤醒，取的就是这份列表；BT 驱动侧对应 `/sys/devices/virtual/stpbtfwlog/stpbtfwlog/rclist`，实测两处指向同一个地址。
+
+拿这个服务当 root shell 宿主，会顺带破坏这条通道，而且失效是间歇的：
+
+- **原逻辑被整体替换**：`uuenv set wake_up_rc` 不再执行，MCU 里保留上一次的值。换遥控器或重新配对后，旧地址不会更新。
+- **oneshot 被占死**：`nc -L` 让服务主进程永不退出，init 一直认为它在 running；之后 `bluetooth.wake_up_rc` 再变化，`start bt-wakeuprc` 是 no-op，脚本再也不会跑。
+- **测试地址污染**：为了让属性发生变化而广播的测试地址（实测是 `02:11:22:33:44:*` 这类本地管理地址）会进入属性。某次开机如果原脚本在补丁生效前执行，这些地址就会被写进 uuenv，真实遥控器不在名单里。
+- **页缓存易失**：重启或内存回收后脚本恢复原样，行为在“被劫持/正常”之间漂移，所以现象是“有时候”。
+
+payload 要自己把这几种情况补上。下面这段实测 155 字节，控制在原脚本 160 字节的窗口内：先把 `;` 换成 `@`，按 `02:` 前缀去掉测试地址，写回 uuenv；shell 用 `setsid` 脱离服务进程组，脚本随即结束，oneshot 回到 stopped，下一次属性变化还能再触发。末尾按实际窗口用 `#` 注释补齐。
+
+```sh
+#!/vendor/bin/sh
+uuenv set wake_up_rc "$(echo $1|sed 's/;/@/g;s/02:[0-9A-Fa-f:]*@//g')"
+setsid nc -p2323 -L /vendor/bin/sh -l </dev/null >/dev/null 2>&1 &
+```
+
+要点：
+
+- `02:` 前缀是按这台机器实测的测试地址写的；实验应用换了地址前缀时要同步改过滤条件。
+- `setsid` 的后台进程是否会被 init 回收要本机实测。连接 2323 能拿到 UID 0、同时 `init.svc.bt-wakeuprc` 回到 `stopped`，才算通过。
+- 触发端广播测试地址后应把 `bluetooth.wake_up_rc` 写回真实列表。属性值不要长期保留测试地址，否则别的消费者（包括修好后的脚本）会把它当成真实名单。注意 `property_service` 会按调用者的 SELinux 域检查，从 `bt_wake-svc` 写这个属性会被拒绝（实测 `error code: 0x18`），需要从 init 域写：`runcon u:r:init:s0 setprop bluetooth.wake_up_rc "<MAC>;"`。
+
+只读验收（root shell 内）：
+
+```sh
+getprop init.svc.bt-wakeuprc
+getprop init.svc_debug_pid.bt-wakeuprc
+getprop bluetooth.wake_up_rc
+uuenv get wake_up_rc
+cat /sys/devices/virtual/stpbtfwlog/stpbtfwlog/rclist
+```
+
+正常时 `bt-wakeuprc` 是 `stopped`（或本次开机尚未触发），属性里只有真实遥控器，`uuenv` 与 `rclist` 指向同一个地址。若服务是 `running` 且 pid 的命令行是 `nc -p 2323`，说明它已经被 root shell 占住，上面四种副作用都可能发生。
+
+已经写坏的机器用 [`scripts/wakeup-rc-fix.sh`](../scripts/wakeup-rc-fix.sh) 恢复：脚本把真实地址写回 uuenv 并清掉属性里的测试地址；只读检查用 [`scripts/wakeup-rc-check.sh`](../scripts/wakeup-rc-check.sh)。**这只修当前这次开机**；payload 不改，下次开机仍会再劫持一次。当前发布的实验版 APK 仍使用旧 payload，需要按本节重建才能彻底解决。

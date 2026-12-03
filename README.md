@@ -14,6 +14,9 @@
 - [中文教程：连接、使用、验证与撤销](skills/redmi-gpro32u-root/references/root-guide.zh-CN.md)
 - [固件适配记录：从 DirtyFrag 到 root 进程](skills/redmi-gpro32u-root/references/dirtyfrag-adaptation.zh-CN.md)
 - [Codex Skill](skills/redmi-gpro32u-root/SKILL.md) · [只读核验脚本](skills/redmi-gpro32u-root/scripts/probe.py)
+- 蓝牙电源键失灵：[排查步骤](skills/redmi-gpro32u-root/references/root-guide.zh-CN.md#6-蓝牙电源键失灵怎么查) · [原理](skills/redmi-gpro32u-root/references/dirtyfrag-adaptation.zh-CN.md#5-bt-wakeuprc-同时是蓝牙电源键的唤醒名单通道) · [核验脚本](skills/redmi-gpro32u-root/scripts/wakeup-rc-check.sh) · [恢复脚本](skills/redmi-gpro32u-root/scripts/wakeup-rc-fix.sh)
+
+> 注意：root shell 由 `bt-wakeuprc` 承载，而该服务同时负责把蓝牙遥控器的唤醒名单写进 `uuenv wake_up_rc`。payload 换掉脚本后若不补回这段逻辑、不让服务正常退出，关屏后的电源键就会间歇失效。原理与修正版 payload 见适配笔记第 5 节；已经写坏的机器可以先用恢复脚本修当前这次开机。
 
 本仓库发布教程、Skill 和只读核验工具。实验版安装包、预编译提权程序和厂商固件不随仓库发布。从原厂状态首次复现，需要自行完成适配；上游 DFRoot 的通用 APK 不是本机实测的实验版。
 
